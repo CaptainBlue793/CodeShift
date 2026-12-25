@@ -1,0 +1,14 @@
+%%{init: {"flowchart": {"nodeSpacing": 30, "rankSpacing": 46, "padding": 10}}}%%
+flowchart LR
+    TR["{icon:logos:ollama}<b>Translate</b><br/>up to 3 attempts"] --> E["{icon:tabler:file-code}<b>Not empty?</b><br/>exports code"]
+    E --> TS["{icon:logos:typescript-icon}<b>Type-checks?</b><br/>tsc"]
+    TS --> EQ["{icon:tabler:git-compare}<b>Same results?</b><br/>run both sides"]
+    EQ --> BEST["{icon:tabler:trophy}<b>Keep the best</b><br/>then Prettier"]
+    E -.->|empty| TR
+    TS -.->|type errors| TR
+    EQ -.->|differences| TR
+
+%%include classes.mmd
+    class TR model
+    class E,TS,EQ decision
+    class BEST process

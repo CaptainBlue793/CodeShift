@@ -4,258 +4,129 @@
 
 # CodeShift
 
-**Translate a codebase into another language, and prove the behavior survived.**
+**Translate Python into TypeScript, then run both to check they behave the same. Everything runs on your computer.**
 
-A multi-agent migration system that translates module by module and then runs the
-original and the translation on identical inputs to catch what the compiler cannot.
-v1 targets Python → TypeScript; the architecture is language-agnostic behind
-pluggable adapters.
+<a href="#install"><b>Get Started</b></a>
 
-<sub>
-Python 3.12 · LangGraph · Ollama · tree-sitter · networkx · Hypothesis · Streamlit · 293 tests passing
-</sub>
+<sub>Free, no API key · Needs Ollama and Node.js · <a href="docs/guide.md">Guide</a> · <a href="docs/how-it-works.md">How It Works</a></sub>
 
 </div>
 
----
+<p align="center">
+  <img src="images/screenshot-compare.png" width="880" alt="The CodeShift dashboard during a run: a strip with one coloured block per module, and the selected module's Python source beside its TypeScript translation">
+</p>
 
-## How it works
+## What It Does
 
-Six agents on a LangGraph state machine. The outer loop walks modules in
-dependency order; the inner loop is translate ↔ verify, and it is where the
-project actually lives or dies.
+CodeShift translates a Python project one module at a time. It then calls the original and the
+translation with the same inputs and compares what comes back.
 
-```mermaid
-flowchart LR
-    SRC[Source<br/>codebase] --> MAP[<b>Mapper</b><br/>imports → DAG<br/>→ order]
-    MAP --> DIS{Next<br/>module?}
-    DIS -->|module| TR[<b>Translator</b><br/>LLM emits<br/>target code]
-    TR --> TY[<b>Type inference</b><br/>mypy hints<br/>tsc gate]
-    TY --> EQ[<b>Test equivalence</b><br/>run both sides,<br/>compare]
-    EQ --> ID[<b>Idiom</b><br/>best attempt<br/>prettier]
-    ID --> DIS
-    DIS -->|none left| REV[<b>Reviewer</b><br/>migration<br/>report]
-    REV --> OUT[REPORT.md<br/>+ translated code]
+- **Runs the code, not just the compiler.** A module is only called verified when its functions ran
+  in both languages and matched.
+- **Tries again with the evidence.** Type errors and differing results go back to the model, for up
+  to three attempts per module. The best attempt is kept, not the last.
+- **Says what it didn't check.** Anything it couldn't run is listed by name in the report.
+- **Works in the right order.** It follows your imports, so a module is translated after the modules
+  it depends on.
+- **Stays private and free.** The model runs on your computer through Ollama.
 
-    TY -.->|type errors| TR
-    EQ -.->|drift| TR
-```
+## What It Catches
 
-Dotted edges are retries. A third one is not drawn: output that is empty or exports
-nothing is rejected before it reaches the oracles, because an empty module type-checks
-perfectly and would sail through. All retry paths share **one budget per file**, so a
-module cannot spend its attempts twice.
+These all came up in real runs, and none of them is a type error:
 
-**1 · Map** — parse every module, resolve imports down to the internal ones, and
-topologically sort the dependency graph. Translating in that order means a module's
-dependencies are already translated when its turn comes, and their signatures go into
-the prompt as context.
+| The Translation | What Went Wrong |
+|---|---|
+| Used `trim()` for Python's `strip()` | They disagree about which characters count as whitespace, such as `\x1c` |
+| Used a regex for Python's `split()` | They disagree about Unicode whitespace |
+| Doubled the backslashes in a regex | The function returned an empty string for every input |
 
-**2 · Translate** — one module at a time. On a retry the prompt carries the *previous
-attempt, line-numbered*, framed as "revise this, do not start over" — without it the
-model regenerates from the same source and reproduces the same bug, which is exactly
-what happened for the first several weeks of this project.
+## How Well It Works
 
-**3 · Type-check** — mypy reads the source for hints, `tsc` grades the output. Code that
-does not compile goes straight back to the translator, skipping the differential run,
-because executing code that cannot build tells you nothing.
+The largest run so far was a 31-module accounting engine. **15 of the 31 modules came out
+verified**, in 2 hours 39 minutes on a local model. CodeShift is reliable at finding what changed; it
+does not yet produce a finished translation of a real project.
 
-**4 · Differential test — the part that matters.** Four stages, because "it compiled"
-is not evidence of anything:
+That is one run, and results vary between runs. The
+[full report](docs/scale-run-2026-08-19.md) and
+[what it taught us](docs/how-it-works.md#results) are in the docs.
 
-| Stage | What it does | Why |
-|---|---|---|
-| **Generate inputs** | Values per parameter type, plus constructor arguments when the callable is a method | A method needs a receiver. Each call gets a *fresh* one, so a diverging call cannot poison every call after it and misattribute the blame. |
-| **Run both sides** | Original and translation in subprocesses on identical inputs | The only way to catch semantics the type system cannot see — `strip()` vs `trim()` disagreeing on `\x1c`, `split()` vs a regex disagreeing on Unicode whitespace. Both were real findings. |
-| **Compare** | Return value, exception type, *and the object's attributes after the call* | Without the last one, a mutating method that returns nothing compares `None` against `undefined` and passes having tested nothing. |
-| **Name what was skipped** | `async def`, properties, constructors that cannot be built from generated arguments — each recorded by name | An untested module must not be indistinguishable from a clean one. "Verified equivalent" always means code ran and matched. |
+## Install
 
-**5 · Idiom** — every fully-evaluated attempt is scored on `(type errors, distinct failure
-modes)`, and the *best* one is restored here rather than whichever came last. The loop is
-not monotonic: fixing a type error lets a module reach the differential run for the first
-time, which surfaces drift, and fixing that drift can reintroduce the type error. Prettier
-is the formatting backstop.
-
-**6 · Report** — a Markdown migration report: per-module verdict, attempts, what was
-checked, and what was not.
-
-## Stack
-
-Everything is **free / open-source — no API key, no cost.**
-
-Python 3.12 · LangGraph (orchestration) · **local Ollama** LLM (default
-`qwen3:14b`; set `qwen2.5:7b` in `codeshift/config.py` for faster, lower-quality runs)
-· tree-sitter + `ast` (parsing) · networkx (dependency DAG) · Hypothesis + pytest
-(differential testing; TypeScript executed live via `tsx`) · mypy + `tsc` (type
-oracles) · Prettier (idiom backstop).
-
-The LLM is isolated in `codeshift/llm/client.py`, so swapping the backend is a
-one-file change.
-
-## Status
-
-**The architecture is complete, and it has now been run at scale once.** All six
-agents work, the pipeline runs end to end at zero cost on a local model, and
-"verified equivalent" means code was executed and compared.
-
-On 2026-08-19 it was pointed at `tests/fixtures/ledger_app` — a stdlib-only
-double-entry accounting engine of **31 modules across 8 packages**, 88 dependency
-edges, a graph nine layers deep, and one genuine import cycle. Result: **15 of 31
-modules verified equivalent**, 197 functions and methods executed in both
-languages, 976 divergences recorded, in 2 h 39 min for $0.
-
-- Full report: [`docs/scale-run-2026-08-19.md`](docs/scale-run-2026-08-19.md)
-- Write-up, including the failure that makes the case for differential testing:
-  [Trial Balance](https://claude.ai/code/artifact/38f2af29-db90-4f82-a5c4-ec32e5153047)
-
-The run also found four bugs in this tool that ten modules of fixtures could not
-reach — cross-package imports emitted as `./core/money` from inside `reporting/`,
-a crash on an empty LangGraph state update, a cycle member graded against a file
-that did not exist yet, and empty emissions from a model that spent its whole
-token budget thinking. The first two are fixed, the third is mitigated in the
-prompt, the fourth is worked around. See [Limitations](#limitations) before
-pointing this at a real codebase.
-
-## Prerequisites
-
-- A Python 3.12 environment (the author's is a conda env named `starGPU`;
-  nothing depends on the name).
-- **[Ollama](https://ollama.com)** running locally, with a model pulled:
-  ```bash
-  ollama pull qwen3:14b
-  ```
-- **Node.js** (for the TypeScript target: `npx tsx` runs it, `tsc` checks it,
-  `npx prettier` formats it).
-
-## Setup
+You need Python 3.12, [Node.js](https://nodejs.org) and [Ollama](https://ollama.com). Then run:
 
 ```bash
-PY="python"                     # or the full path to your env's interpreter
-"$PY" -m pip install -r requirements.txt
+git clone https://github.com/CaptainBlue793/CodeShift.git
+cd CodeShift
+python -m pip install -r requirements.txt
+ollama pull qwen3:14b                   # the model that writes the translation
+python -m streamlit run ui/app.py       # opens the dashboard at http://localhost:8501
 ```
 
-For type checking, copy `pyrightconfig.example.json` to `pyrightconfig.json` and
-point `venvPath`/`venv` at your environment — Pyright cannot resolve the
-installed packages without them, which is why the real file is gitignored.
+For a faster but weaker model, see [the guide](docs/guide.md#configuration).
 
-No API key or `.env` is needed. To point at a remote Ollama server, set the
-`OLLAMA_HOST` environment variable (or `ollama_host` in `codeshift/config.py`).
+## Your First Run
 
-## Usage
+1. In the dashboard, open **New run** and keep **sample_app**, a small example with 4 modules.
+2. Click **Run migration**. Each block in the strip is one module, and it changes colour when the
+   module is finished.
+3. Click a block to see the Python beside its TypeScript, and any calls that gave different results.
+
+Or run it from the command line:
 
 ```bash
-"$PY" main.py --source ./tests/fixtures/sample_app --from python --to typescript
+python main.py --source ./tests/fixtures/sample_app --from python --to typescript
 ```
 
-Translated code is written to `data/output/`, and the migration report to
-`data/output/REPORT.md` (also printed to the console).
+The TypeScript files and `REPORT.md` are written to `data/output/`.
 
-### Dashboard
+> [!WARNING]
+> CodeShift runs both your code and the model's translation on your computer, with your permissions
+> and no sandbox. Only use it on code you trust.
 
-```bash
-"$PY" -m streamlit run ui/app.py
-```
+## How It Works
 
-Launches runs from the browser and streams them live. A strip across the top has one
-block per module in translation order, coloured by its verdict, with a corner mark on
-any that fail to type-check. Click a block to compare that module's source with its
-translation and see the calls that gave different results. Other tabs hold every
-module's attempt-by-attempt error counts (`1 → 0 → 1`, labelled
-improving/stuck/regressed) and the report. The graph runs on a worker thread and
-publishes a state snapshot after every node, so the page stays responsive through a
-20-minute run.
+<p align="center">
+  <img src="images/diagrams/01-system-overview.svg" alt="System overview: the mapper reads your Python code and puts its modules in dependency order; each module is translated by qwen3:14b in Ollama, type-checked with mypy and tsc, run beside the original and compared, and its best attempt is kept; the output is TypeScript files, REPORT.md and the Streamlit dashboard">
+</p>
 
-The System / Light / Dark switch is remembered between sessions. The colours are Tokyo
-Night and its Day variant, all defined in `ui/palette.py`. The dashboard only accepts
-connections from the computer it runs on (`address` in `.streamlit/config.toml`),
-because it has no login and starts runs that execute translated code.
+<p align="center"><sub>🟦 your code · 🟨 decides what happens next · 🟪 uses an AI model · 🟩 processing · 🟧 stored on this computer · 🟥 interface</sub></p>
 
-## Layout
+1. **Plan.** CodeShift reads the imports and puts the modules in order.
+2. **Translate and check.** A language model on your computer translates one module, and CodeShift
+   type-checks it and runs it against the original.
+3. **Report.** You get the TypeScript files and a report of what was verified, what differed and what
+   was never checked.
 
-```
-codeshift/
-  graph.py, state.py, config.py   # orchestration core
-  candidates.py                   # best-attempt scoring across retries
-  verification.py                 # verified vs. never-checked (one shared rule)
-  llm/                            # the ONLY LLM boundary (local Ollama)
-    prompts/pitfalls/<a>-<b>.md   # per-pair semantic trip-wires (optional)
-  agents/                         # one module per agent = one graph node
-  adapters/                       # per-language plug-ins (python/, typescript/)
-  depgraph/                       # dependency graph, cycle handling, order
-  equivalence/  report/  utils/
-ui/                               # Streamlit dashboard (app.py, palette.py, theme.py, runner.py)
-tools/                            # dev scripts (make_logo.py)
-images/                           # logo (PNG + SVG)
-tests/fixtures/                   # sample_app, class_app, cyclic_app, ledger_app
-```
+### Translating One Module
 
-## Tests
+Each check can send the module back with the reason it failed. All three share the same three
+attempts. When they run out, the best attempt is kept and its problems go in the report.
 
-```bash
-"$PY" -m pytest tests -q        # 293 tests
-"$PY" -m mypy codeshift
-"$PY" -m pyright
-```
+<p align="center">
+  <img src="images/diagrams/02-module-loop.svg" alt="Translating one module: translate, check that the output is not empty, type-check with tsc, run both sides and compare, then keep the best attempt and format it with Prettier; empty output, type errors and differences each go back to the translator, for up to 3 attempts">
+</p>
 
-## Limitations
+### Comparing The Two Versions
 
-Stated plainly, because a migration tool that oversells its own verification is
-worse than no tool. Everything below is known and unfixed.
+CodeShift makes up inputs for each function and runs both versions on them. For methods, it also
+compares the object afterwards.
 
-**Under half the modules survive a real project.** The largest run is 31 modules,
-of which 15 came out verified equivalent — so the honest reading is that this
-finds and reports drift reliably, not that it produces a working translation.
-Nothing is known about 100+ modules. What broke at 31 was rarely the graph and
-usually the translation: Unicode semantics, exception identity, and one regex
-transcribed with doubled backslashes that made a function return an empty string
-for every input while type-checking clean.
+<p align="center">
+  <img src="images/diagrams/03-differential-test.svg" alt="Comparing the two versions: Hypothesis makes up to 25 inputs per function, the original runs in Python and the translation runs with tsx, and the return value, error type and object state are compared; if all match the module is verified, if any differ it is marked as drift, and functions that can't be run are named in the report">
+</p>
 
-**A pitfall note is not a patch.** The prompt carries a sheet of cross-language
-trip-wires, each one found by a differential run. The model applies perhaps half
-of them, and the one it got wrong it got wrong in a way that was worse than the
-bug it was written to prevent. Adding an entry to that sheet needs a run to
-confirm it, exactly like a code change.
+### Built With
 
-**Circular imports are handled, but they cost duplication.** Cycles are condensed
-into strongly-connected components, so the sort always succeeds; each cycle is
-then broken at its least-dependent member and named in the report. That module is
-translated, type-checked *and executed* before its own dependencies exist, which
-means no import it could write would resolve and no ambient declaration would
-run. It is therefore told to translate the part it calls into a local helper, and
-the duplicate stays in the output. Measured on `tests/fixtures/cyclic_app`: told
-to import, `TS2307` and 2 of 3 verified; told not to inline, a `declare module`
-that type-checks and throws `ReferenceError` on every call, still 2 of 3; asked
-for the local helper, 3 of 3. The real fix is not to grade a cycle member until
-its whole cycle is emitted, and that is not done.
+Python, LangGraph, Ollama, tree-sitter, networkx, Hypothesis, mypy, `tsc`, Prettier and Streamlit,
+with 294 tests. [How CodeShift works](docs/how-it-works.md) has the full design, the results and the
+known gaps.
 
-**Generated code runs on your machine, unisolated.** The differential test
-executes both the original and the model's translation as ordinary subprocesses
-with your privileges. Only point CodeShift at code you trust.
+## Good To Know
 
-**Comparison gaps that can produce wrong reports**, rather than crashes:
+- Python to TypeScript is the only pair supported today.
+- Modules that import each other in a circle work, but some code is duplicated in the output.
+- `async` functions, properties and some classes can't be run, so they are reported as not checked.
+- A few values, such as `NaN` and dates without a time zone, can be reported as different when they
+  aren't.
 
-- Floats are compared within a tolerance (`float_rel_tol` / `float_abs_tol` in
-  `codeshift/config.py`), but `NaN` and `Infinity` are not: the TypeScript driver's
-  `JSON.stringify` turns them into `null` while Python keeps them, so a function
-  that returns one on both sides still reports drift.
-- Values with no JSON encoding are normalized to a shared form — sets and JS
-  `Set`s to a tagged sorted array, JS `Map`s to plain objects, dates to epoch
-  milliseconds, and an object to its attributes — but **a naive Python
-  `datetime` is read as UTC**, because it carries no zone while a JS `Date` is
-  always an instant. Code where that assumption is wrong will compare wrongly.
-  Types outside that list (`Decimal`, `bytes`, and anything else with no
-  readable attributes) still fall back to `str()` and can differ on formatting
-  alone. An object graph that loops is cut at the repeat and tagged, on both
-  sides, rather than followed.
-- Parse errors are swallowed (`adapters/python/parser.py`) instead of being
-  surfaced in the run's error list.
-- Hypothesis cannot shrink (`equivalence/inputs.py`), so a single bug arrives as
-  dozens of near-identical failures rather than one minimal repro. The
-  translator dedupes them for its retry prompt, which treats the symptom.
-- Constructors inherited from a base class are refused rather than resolved,
-  so those classes are reported unverified instead of being tested.
-
-**Results are not reproducible.** The LLM is nondeterministic. The best observed
-runs are 4/4 modules on `sample_app`, 3/3 on `class_app`, 3/3 on `cyclic_app` and
-15/31 on `ledger_app` — but a clean run is not guaranteed to repeat, and every
-figure quoted in this README is one run rather than a measurement.
+The [full list](docs/how-it-works.md#limitations) is in the docs.

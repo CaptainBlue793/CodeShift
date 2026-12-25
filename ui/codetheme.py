@@ -1,17 +1,11 @@
-"""Tokyo Night as a Pygments style, for the dashboard's code panes.
+"""Tokyo Night and Tokyo Night Day as Pygments styles, for the code panes.
 
-Pygments ships 49 styles and Tokyo Night is not among them, so it is defined
-here rather than approximated with a near-miss like `one-dark`. Keeping it in
-its own module means the palette is one readable table instead of hex codes
-scattered through a stylesheet — change a constant below and every code pane
-follows, because all three columns share one renderer.
-
-Colours are the upstream Tokyo Night (Night variant) palette. `LAVENDER` is the
-theme's own purple, and the dashboard's accent colour is deliberately the same
-value: the syntax highlighting and the page's own furniture then read as one
-design rather than two that happen to sit next to each other.
+Pygments ships neither, so they are built here from `ui.palette`. Both modes
+share one token map: the roles are the same and only the colours differ.
 """
 from __future__ import annotations
+
+from functools import lru_cache
 
 from pygments.style import Style
 from pygments.token import (
@@ -29,88 +23,80 @@ from pygments.token import (
     Token,
 )
 
-# --- palette ---------------------------------------------------------------
-# The first four are the whole application's chrome as well as the code panes':
-# `.streamlit/config.toml` is set from them, so the page background, the sidebar
-# and the body text are the same colours the syntax highlighting sits on. A test
-# asserts the two stay in step, since a TOML file cannot import this module.
-BG = "#1a1b26"          # editor background, and the page background
-BG_ELEVATED = "#24283b" # sidebar and raised surfaces
-FG = "#c0caf5"          # default foreground — a pale lavender — and body text
-FG_DIM = "#a9b1d6"      # secondary text: captions, labels, subtitles
-GUTTER = "#565f89"      # line numbers, and comments
-LAVENDER = "#bb9af7"    # keywords — and the dashboard's accent
-BLUE = "#7aa2f7"        # functions, decorators
-CYAN = "#2ac3de"        # types, classes, builtins
-TEAL = "#73daca"        # regex, escapes
-GREEN = "#9ece6a"       # strings
-ORANGE = "#ff9e64"      # numbers, constants
-YELLOW = "#e0af68"      # parameters
-RED = "#f7768e"         # errors, deletions
-OPERATOR = "#89ddff"    # punctuation that carries meaning
+from ui.palette import palette
+
+STYLE_NAMES = {"dark": "tokyo-night", "light": "tokyo-night-day"}
 
 
-class TokyoNight(Style):
-    """The palette above, mapped onto Pygments' token tree."""
+@lru_cache(maxsize=2)
+def style_for(mode: str) -> type[Style]:
+    """The Pygments style for `mode`."""
+    p = palette(mode)
+    text, comment = p["text"], p["syn-comment"]
+    keyword, function, type_ = p["syn-keyword"], p["syn-function"], p["syn-type"]
+    string, escape, number = p["syn-string"], p["syn-escape"], p["syn-number"]
 
-    name = "tokyo-night"
-    background_color = BG
-    highlight_color = "#292e42"
-    line_number_color = GUTTER
+    class TokyoNight(Style):
+        name = STYLE_NAMES[mode]
+        background_color = p["card"]
+        highlight_color = p["panel"]
+        line_number_color = p["muted"]
 
-    styles = {
-        Token: FG,
-        Text: FG,
-        Text.Whitespace: GUTTER,
+        styles = {
+            Token: text,
+            Text: text,
+            Text.Whitespace: comment,
 
-        Comment: f"italic {GUTTER}",
-        Comment.Preproc: LAVENDER,
-        Comment.Special: f"italic {RED}",
+            Comment: f"italic {comment}",
+            Comment.Preproc: keyword,
+            Comment.Special: f"italic {p['bad']}",
 
-        Keyword: LAVENDER,
-        Keyword.Constant: ORANGE,
-        Keyword.Declaration: LAVENDER,
-        Keyword.Namespace: LAVENDER,
-        Keyword.Reserved: LAVENDER,
-        Keyword.Type: CYAN,
+            Keyword: keyword,
+            Keyword.Constant: number,
+            Keyword.Declaration: keyword,
+            Keyword.Namespace: keyword,
+            Keyword.Reserved: keyword,
+            Keyword.Type: type_,
 
-        Name: FG,
-        Name.Attribute: BLUE,
-        Name.Builtin: CYAN,
-        Name.Builtin.Pseudo: ORANGE,
-        Name.Class: CYAN,
-        Name.Constant: ORANGE,
-        Name.Decorator: BLUE,
-        Name.Entity: ORANGE,
-        Name.Exception: CYAN,
-        Name.Function: BLUE,
-        Name.Function.Magic: BLUE,
-        Name.Label: BLUE,
-        Name.Namespace: FG,
-        Name.Other: FG,
-        Name.Tag: LAVENDER,
-        Name.Variable: FG,
-        Name.Variable.Magic: ORANGE,
+            Name: text,
+            Name.Attribute: function,
+            Name.Builtin: type_,
+            Name.Builtin.Pseudo: number,
+            Name.Class: type_,
+            Name.Constant: number,
+            Name.Decorator: function,
+            Name.Entity: number,
+            Name.Exception: type_,
+            Name.Function: function,
+            Name.Function.Magic: function,
+            Name.Label: function,
+            Name.Namespace: text,
+            Name.Other: text,
+            Name.Tag: keyword,
+            Name.Variable: text,
+            Name.Variable.Magic: number,
 
-        Literal: ORANGE,
-        String: GREEN,
-        String.Doc: f"italic {GUTTER}",
-        String.Escape: TEAL,
-        String.Interpol: FG,
-        String.Regex: TEAL,
-        String.Symbol: ORANGE,
-        Number: ORANGE,
+            Literal: number,
+            String: string,
+            String.Doc: f"italic {comment}",
+            String.Escape: escape,
+            String.Interpol: text,
+            String.Regex: escape,
+            String.Symbol: number,
+            Number: number,
 
-        Operator: OPERATOR,
-        Operator.Word: LAVENDER,
-        Punctuation: FG,
+            Operator: p["syn-operator"],
+            Operator.Word: keyword,
+            Punctuation: text,
 
-        Error: f"bg:{RED} {BG}",
-        Generic.Deleted: RED,
-        Generic.Inserted: GREEN,
-        Generic.Heading: f"bold {BLUE}",
-        Generic.Subheading: f"bold {LAVENDER}",
-        Generic.Emph: "italic",
-        Generic.Strong: "bold",
-        Generic.Error: RED,
-    }
+            Error: p["bad"],
+            Generic.Deleted: p["bad"],
+            Generic.Inserted: p["ok"],
+            Generic.Heading: f"bold {function}",
+            Generic.Subheading: f"bold {keyword}",
+            Generic.Emph: "italic",
+            Generic.Strong: "bold",
+            Generic.Error: p["bad"],
+        }
+
+    return TokyoNight

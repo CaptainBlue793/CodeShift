@@ -14,28 +14,18 @@ highlighting at all, which is the signal: a clean module should look calm.
 from __future__ import annotations
 
 import html
+import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Literal, Optional
+from functools import lru_cache
+from typing import Collection, Iterable, Literal, Optional
 
 from pygments import highlight as _highlight
 from pygments.formatters import HtmlFormatter
 from pygments.lexers import get_lexer_by_name
 from pygments.util import ClassNotFound
 
-from ui import codetheme
-
-#: Pygments style for the code panes. Tokyo Night is not one of the 49 styles
-#: Pygments ships, so it is defined in `ui.codetheme`; any built-in name
-#: ("dracula", "nord", "github-dark") works here too. Swapping it restyles all
-#: three columns at once, since they share one renderer.
-CODE_STYLE = codetheme.TokyoNight
-
-#: The theme's own background, so the panes read as code blocks rather than as
-#: page furniture with coloured text on it.
-CODE_BG = codetheme.BG
-CODE_FG = codetheme.FG
-CODE_GUTTER = codetheme.GUTTER
+from ui.codetheme import style_for
 
 Side = Literal["left", "right"]
 
@@ -90,59 +80,89 @@ def whitespace_only(before: str, after: str) -> bool:
     return "".join(before.split()) == "".join(after.split())
 
 
-#: Injected once per page, not once per column — the CSS is global to the
-#: document, so repeating it with every block would be pure duplication.
-STYLE = """
-<style>
-/* Every pane -- source and target alike -- renders through this one block, so
-   the three columns share a font, a size and a baseline. Streamlit's own
-   `st.code` was used for the source before, which gave it a different typeface
-   and metrics from the panes beside it and made the columns impossible to read
-   against each other. */
-.cs-pane { border: 1px solid rgba(192,202,245,0.16); border-radius: 8px;
-           overflow: hidden; background: rgba(192,202,245,0.04);
-           margin-bottom: 0.35rem; }
-.cs-pane-h { display: flex; align-items: center; gap: 0.45rem;
-             padding: 0.4rem 0.7rem; font-size: 0.7rem; letter-spacing: 0.05em;
-             text-transform: uppercase; opacity: 0.75;
-             font-family: ui-sans-serif, system-ui, sans-serif;
-             border-bottom: 1px solid rgba(192,202,245,0.14);
-             background: rgba(192,202,245,0.06); }
-.cs-pane-h .cs-file { text-transform: none; letter-spacing: 0;
-                      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                      opacity: 0.8; }
-.cs-dot { width: 0.55rem; height: 0.55rem; border-radius: 50%;
-          display: inline-block; flex: none; }
-
-.cs-diff { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-           font-size: 0.8rem; line-height: 1.55; tab-size: 4;
-           overflow: auto; max-height: 62vh; padding: 0.45rem 0;
-           background: CODE_BG_PLACEHOLDER; color: CODE_FG_PLACEHOLDER; }
-.cs-diff div { white-space: pre; padding: 0 0.6rem; }
-.cs-num { display: inline-block; width: 2.6em; margin-right: 0.7rem;
-          text-align: right; user-select: none; color: CODE_GUTTER_PLACEHOLDER; }
-/* Tinted overlays sit on top of the code theme's own background, so they use
-   that theme's red and green: strong enough to read against it, while leaving
-   the syntax colours legible underneath. */
-.cs-chg-left  { background: rgba(247, 118, 142, 0.22); }
-.cs-chg-right { background: rgba(158, 206, 106, 0.20); }
-.cs-pad       { background: rgba(86, 95, 137, 0.18); }
-</style>
+#: Every pane renders through this one block, so the columns share a font, a
+#: size and a baseline. Colours are the page's CSS variables; only the token
+#: colours below come from Pygments.
+_PANE_CSS = """
+.cs-pane { border: 1px solid var(--border); border-radius: 9px; overflow: hidden;
+           background: var(--card); }
+.cs-pane-h { display: flex; align-items: center; gap: .55rem; padding: .5rem .85rem;
+             font-size: .82rem; border-bottom: 1px solid var(--border);
+             background: var(--panel); color: var(--muted); }
+.cs-pane-h b { color: var(--heading); font-weight: 600; }
+.cs-dot { width: .6rem; height: .6rem; border-radius: 2px; flex: none; }
+.cs-dot-source { background: var(--source); }
+.cs-dot-target { background: var(--target); }
+/* Ligatures off: `->` and `<=` have to show as typed in a tool for comparing code. */
+.cs-diff { font-family: "Fira Code", ui-monospace, Consolas, monospace;
+           font-variant-ligatures: none; font-size: .8rem; line-height: 1.65; tab-size: 4;
+           overflow: auto; max-height: 50vh; padding: .5rem 0; color: var(--text); }
+/* As wide as the longest line, so a highlight still covers a line scrolled sideways. */
+.cs-lines { width: max-content; min-width: 100%; }
+.cs-lines > div { white-space: pre; padding-right: .8rem; }
+.cs-num { display: inline-block; width: 2.6rem; margin-right: .95rem; text-align: right;
+          user-select: none; color: var(--muted); }
+.cs-chg-left  { background: var(--bad-bg); }
+.cs-chg-right { background: var(--ok-bg); }
+.cs-def       { background: var(--bad-bg); box-shadow: inset 3px 0 0 var(--bad); }
+.cs-pad       { background: var(--panel); }
 """
 
 
-#: Pygments emits its own class names (`.k`, `.nf`, `.s2`), scoped here to the
-#: code panes so they cannot leak into the rest of the page. Generated rather
-#: than pasted, so changing `CODE_STYLE` is genuinely a one-line change.
-STYLE = (
-    STYLE.replace("CODE_BG_PLACEHOLDER", CODE_BG)
-    .replace("CODE_FG_PLACEHOLDER", CODE_FG)
-    .replace("CODE_GUTTER_PLACEHOLDER", CODE_GUTTER)
-    .replace(
-        "</style>",
-        HtmlFormatter(style=CODE_STYLE).get_style_defs(".cs-diff") + "\n</style>",
+@lru_cache(maxsize=2)
+def code_css(mode: str) -> str:
+    """The pane styles plus `mode`'s syntax colours, injected once per page.
+
+    Pygments' own class names (`.k`, `.nf`, `.s2`) are scoped to the panes so
+    they cannot leak into the rest of the page.
+    """
+    formatter = HtmlFormatter(style=style_for(mode))
+    tokens = "\n".join(
+        line for line in formatter.get_style_defs(".cs-diff").splitlines()
+        if line.startswith(".cs-diff .")
     )
+    return _PANE_CSS + tokens
+
+
+#: Only top-level functions are run on their own, so an indented match is a
+#: method or a nested helper that happens to share the name.
+_FUNCTION = r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:def|function|const|let)\s+{}(?![\w$])"
+_METHOD = (
+    r"^\s+(?:(?:public|private|protected|static|override|async|get|set|def)\s+)*"
+    # A body, or a signature carried onto the next line; a plain call has neither.
+    r"{}\s*(?:<[^>]*>)?\((?:.*\).*{{|.*[(,:{{]\s*$)"
 )
+_CLASS = r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+{}(?![\w$])"
+
+
+def _find(lines: list[str], pattern: str, name: str, start: int = 0) -> Optional[int]:
+    regex = re.compile(pattern.format(re.escape(name)))
+    return next((i for i in range(start, len(lines)) if regex.search(lines[i])), None)
+
+
+def definition_lines(code: str, names: Iterable[str]) -> set[int]:
+    """1-based lines where `names` are defined; a name that isn't found is skipped.
+
+    The differential run knows *which* callable differed, not which line made it
+    differ, so the definition is the most precise thing that can be pointed at.
+    `Class.method` is looked up after its class, because two classes in one
+    module may share a method name.
+    """
+    lines = code.splitlines()
+    found: set[int] = set()
+    for name in names:
+        owner, _, member = name.rpartition(".")
+        if owner:
+            at = _find(lines, _CLASS, owner)
+            if at is not None:
+                members = ("__init__", "constructor") if member == "__init__" else (member,)
+                hits = [_find(lines, _METHOD, m, at + 1) for m in members]
+                at = next((h for h in hits if h is not None), at)
+        else:
+            at = _find(lines, _FUNCTION, member)
+        if at is not None:
+            found.add(at + 1)
+    return found
 
 
 def highlight_lines(lines: list[str], language: Optional[str]) -> list[str]:
@@ -168,54 +188,60 @@ def highlight_lines(lines: list[str], language: Optional[str]) -> list[str]:
         return escaped
 
     rendered = _highlight(
-        "\n".join(lines), lexer, HtmlFormatter(nowrap=True, style=CODE_STYLE)
+        "\n".join(lines), lexer, HtmlFormatter(nowrap=True)
     ).split("\n")
     # Pygments appends a trailing newline; anything shorter than the input means
     # an assumption broke, and plain text is better than misaligned rows.
     return rendered[: len(lines)] if len(rendered) >= len(lines) else escaped
 
 
-def plain_html(code: str, language: Optional[str] = None) -> str:
-    """One pane with no comparison, framed and typeset exactly like `to_html`.
+def plain_html(
+    code: str, language: Optional[str] = None, marked: Collection[int] = frozenset()
+) -> str:
+    """One pane with no comparison, typeset exactly like `to_html`.
 
-    Used for the source column. It goes through the same renderer purely so the
-    three columns line up: same typeface, same size, same line-number gutter.
+    `marked` is the 1-based line numbers to point the reader at.
     """
     rows = [Row(line, line, False) for line in code.splitlines()]
-    return to_html(rows, "left", language)
+    return to_html(rows, "left", language, marked)
 
 
-def pane(label: str, file: str, body: str, accent: str) -> str:
+def pane(label: str, detail: str, body: str, side: Literal["source", "target"]) -> str:
     """Wrap rendered code in a titled, bordered box."""
-    name = f'<span class="cs-file">{html.escape(file)}</span>' if file else ""
+    note = f"<span>{html.escape(detail)}</span>" if detail else ""
     return (
         f'<div class="cs-pane"><div class="cs-pane-h">'
-        f'<span class="cs-dot" style="background:{accent}"></span>'
-        f"{html.escape(label)}{name}</div>{body}</div>"
+        f'<span class="cs-dot cs-dot-{side}"></span>'
+        f"<b>{html.escape(label)}</b>{note}</div>{body}</div>"
     )
 
 
-def to_html(rows: list[Row], side: Side, language: Optional[str] = None) -> str:
+def to_html(
+    rows: list[Row],
+    side: Side,
+    language: Optional[str] = None,
+    marked: Collection[int] = frozenset(),
+) -> str:
     """Render one column. Changed lines are tinted; padding is inert.
 
-    Returns the markup only; the caller injects `STYLE` once for the page.
+    Returns the markup only; the caller injects `code_css` once for the page.
     """
     texts = [row.left if side == "left" else row.right for row in rows]
     # Padding rows are not part of the file, so they are held out of the lexer
     # and put back afterwards — feeding them in would shift every line.
     rendered = iter(highlight_lines([t for t in texts if t is not None], language))
 
-    out = ['<div class="cs-diff">']
+    out = ['<div class="cs-diff"><div class="cs-lines">']
     number = 0
     for row, text in zip(rows, texts):
         if text is None:
             out.append('<div class="cs-pad"><span class="cs-num"></span>&nbsp;</div>')
             continue
         number += 1
-        cls = f"cs-chg-{side}" if row.changed else ""
+        cls = f"cs-chg-{side}" if row.changed else "cs-def" if number in marked else ""
         body = next(rendered) or "&nbsp;"
         out.append(
             f'<div class="{cls}"><span class="cs-num">{number}</span>{body}</div>'
         )
-    out.append("</div>")
+    out.append("</div></div>")
     return "".join(out)

@@ -1,9 +1,16 @@
 """Dashboard tests: the history fold, the diff view, and headless page renders."""
 import pytest
 
-from ui.diffview import align, changed_rows, to_html, whitespace_only
+from ui import appearance
+from ui.diffview import align, changed_rows, definition_lines, to_html, whitespace_only
 from ui.history import counts, record_history, trace, trend
 from ui.runner import RunHandle
+
+
+@pytest.fixture(autouse=True)
+def _own_appearance(tmp_path, monkeypatch):
+    """Page tests must neither read nor overwrite the developer's saved choice."""
+    monkeypatch.setattr(appearance, "STORE", tmp_path / "appearance")
 
 
 def _snapshot(attempts, type_errors=0, divergences=0, module="utils"):
@@ -131,30 +138,70 @@ def test_drain_records_terminal_events_on_the_handle():
 
 # --------------------------------------------------------------- page render
 
-def test_page_renders_without_exception():
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_page_renders_without_exception(mode):
     """Catches import errors and unsupported Streamlit APIs, which a plain HTTP
-    check cannot — the script only executes once a client connects."""
+    check cannot — the script only executes once a client connects.
+
+    Streamlit starts in the other mode here, so this also checks that a first
+    visit ends up in the saved mode without anything being clicked."""
+    import streamlit as st
     from streamlit.testing.v1 import AppTest
 
+    from ui.palette import palette, streamlit_theme
+
+    other = "dark" if mode == "light" else "light"
+    for name, value in streamlit_theme(other).items():
+        st._config.set_option(f"theme.{name}", value)
+    appearance.save_preference(mode)
     app = AppTest.from_file("ui/app.py", default_timeout=30)
     app.run()
 
     assert not app.exception, app.exception
-    # The wordmark is an `<h1>` inside the header block rather than `st.title`,
-    # because the mark and the title share one flex row and two Streamlit
-    # elements cannot. Still a real h1, just not one AppTest indexes.
-    page = "".join(block.value for block in app.markdown)
+    page = _page(app)
     assert "<h1>CodeShift</h1>" in page
+    assert f"--bg:{palette(mode)['bg']}" in page
+    # With no run to show, the page opens on the form that starts one.
+    assert "Run migration" in [button.label for button in app.button]
+
+
+def test_the_switch_saves_the_choice_and_loses_nothing_else():
+    """Changing the theme takes a second run of the page, which must not send the
+    reader back to the first module, the first tab, or the default comparison."""
+    appearance.save_preference("dark")
+    app = _render_with({
+        name: _unit(module=name, translated_code="x", source_code="x") for name in "abc"
+    })
+    app.radio(key="strip").set_value("b").run()
+    app.toggle(key="show_formatter").set_value(True).run()
+    app.radio(key="view").set_value("Report").run()
+    app.radio(key="appearance").set_value("Light").run()
+
+    assert not app.exception, app.exception
+    assert appearance.preference() == "light"
+    assert app.radio(key="view").value == "Report"
+    app.radio(key="view").set_value("Compare").run()
+    assert _shown(app) == "b"
+    assert app.toggle(key="show_formatter").value is True
 
 
 def test_the_mark_and_the_wordmark_share_one_row():
     """Side by side, not stacked — which is only possible if both are emitted
     in a single block."""
-    from ui.theme import header_html
+    from ui.theme import brand_html
 
-    header = header_html()
-    assert header.index("<img") < header.index("<h1>")     # mark first, then title
-    assert header.startswith('<div class="cs-lockup">')
+    brand = brand_html("ledger_app, Python to TypeScript")
+    assert brand.index("<img") < brand.index("<h1>") < brand.index("ledger_app")
+    assert "data:image/png;base64," in brand
+
+
+def _unit(**fields):
+    return {"module": "m", "status": "idiomatic", "attempts": 1, "divergences": [],
+            "type_errors": [], "verified_functions": ["f"], "unverified": [], **fields}
+
+
+def _page(app):
+    return "".join(block.value for block in app.markdown)
 
 
 def _render_with(files: dict, **extra):
@@ -171,25 +218,19 @@ def _render_with(files: dict, **extra):
     return app
 
 
-def _metric(app, label: str) -> str:
-    """Read one stat tile's value.
+def _metric(app, words: str) -> str:
+    """Read one count from the summary line above the strip.
 
-    The tiles are custom HTML rather than `st.metric`, so there is no widget to
-    query — the value is pulled back out of the rendered markup. What is being
-    asserted is unchanged: the count the page shows a reader.
-    """
+    The line is custom HTML, so there is no widget to query — the value is
+    pulled back out of the rendered markup."""
     import re
 
-    # `[^<]*` rather than `.*?`: the tiles are concatenated into one string, and
-    # a dot-match would span from an earlier tile's value to this tile's label.
-    pattern = re.compile(
-        r'<div class="v"[^>]*>([^<]*)</div><div class="l">' + re.escape(label) + "</div>"
-    )
+    pattern = re.compile(r"<b>(\d+)</b> " + re.escape(words) + "</span>")
     for block in app.markdown:
         found = pattern.search(block.value)
         if found:
             return found.group(1)
-    raise AssertionError(f"no tile labelled {label!r} on the page")
+    raise AssertionError(f"no {words!r} count on the page")
 
 
 def test_dashboard_does_not_count_an_untested_module_as_verified():
@@ -200,8 +241,8 @@ def test_dashboard_does_not_count_an_untested_module_as_verified():
         "unverified": [{"name": "User", "reason": "class"}],
     }})
 
-    assert _metric(app, "Verified") == "0"
-    assert _metric(app, "Not verified") == "1"
+    assert _metric(app, "verified") == "0"
+    assert _metric(app, "not verified") == "1"
 
 
 def test_dashboard_counts_a_genuinely_checked_module():
@@ -211,17 +252,17 @@ def test_dashboard_counts_a_genuinely_checked_module():
         "unverified": [],
     }})
 
-    assert _metric(app, "Verified") == "1"
-    assert _metric(app, "Not verified") == "0"
+    assert _metric(app, "verified") == "1"
+    assert _metric(app, "not verified") == "0"
 
 
-# ------------------------------------------------- three-column comparison
-# The panes are source | what the model emitted | the file on disk, so the
-# highlighting between the last two is the formatter's contribution. That is
-# only recoverable because `idiom` records the code before formatting -
-# `translated_code` is re-read from the file and would otherwise equal it.
+# ----------------------------------------------------------------- comparison
+# Compare opens on the source beside the file on disk. A toggle swaps in what
+# the model emitted beside the file on disk, so the highlighting is then the
+# formatter's contribution. That is only recoverable because `idiom` records the
+# code before formatting - `translated_code` is re-read from the file.
 
-def _three_col(emitted, on_disk, attempts=1, first=None):
+def _compare(emitted, on_disk, attempts=1, first=None):
     return _render_with({"utils": {
         "module": "utils", "path": "utils.py", "status": "idiomatic",
         "attempts": attempts, "source_code": "def slugify(text):\n    return text\n",
@@ -236,36 +277,42 @@ def _captions(app):
     return " ".join(c.value for c in app.caption)
 
 
-def test_all_three_panes_are_labelled():
-    """Labels live in each pane's own header now, not in a caption above it."""
-    code = "export function slugify(text: string) {\n  return text;\n}\n"
-    page = "".join(b.value for b in _three_col(code, code).markdown)
+def test_compare_opens_on_source_beside_the_file_on_disk():
+    page = _page(_compare("const a=1;", "const a = 1;"))
 
-    assert "① source" in page and "utils.py" in page
-    assert "② as the model wrote it" in page
-    assert "③ on disk" in page and "utils.ts" in page
     # Match the rendered attribute, not the bare class name — the stylesheet on
     # the same page mentions the class too.
-    assert page.count('class="cs-pane-h"') == 3
+    assert page.count('class="cs-pane-h"') == 2
+    assert "<b>Python</b><span>utils.py</span>" in page
+    assert "<b>TypeScript</b><span>utils.ts</span>" in page
+    assert 'class="cs-chg-' not in page
 
 
-def test_the_source_pane_uses_the_same_renderer_as_the_target_panes():
+def test_the_toggle_shows_what_the_formatter_changed():
+    app = _compare("const a=1;", "const a = 1;")
+    app.toggle(key="show_formatter").set_value(True).run()
+    page = _page(app)
+
+    assert not app.exception, app.exception
+    assert page.count('class="cs-pane-h"') == 2
+    assert "as the model wrote it" in page and "on disk, utils.ts" in page
+    assert 'class="cs-chg-left"' in page and 'class="cs-chg-right"' in page
+
+
+def test_the_source_pane_uses_the_same_renderer_as_the_target_pane():
     """The complaint this fixes: `st.code` gave the source a different typeface
-    and size from the panes beside it, so the columns would not line up."""
+    and size from the pane beside it, so the columns would not line up."""
     code = "export function slugify(text: string) {\n  return text;\n}\n"
-    page = "".join(b.value for b in _three_col(code, code).markdown)
-
-    # Three `.cs-diff` blocks means all three columns went through `to_html`.
-    assert page.count('class="cs-diff"') == 3
+    assert _page(_compare(code, code)).count('class="cs-diff"') == 2
 
 
 def test_untouched_file_says_the_formatter_changed_nothing():
     code = "export function slugify(text: string) {\n  return text;\n}\n"
-    assert "byte-for-byte" in _captions(_three_col(code, code))
+    assert "byte-for-byte" in _captions(_compare(code, code))
 
 
 def test_formatting_only_difference_is_named_as_the_formatter():
-    app = _three_col(
+    app = _compare(
         "export function slugify(text: string){return text;}",
         "export function slugify(text: string) {\n  return text;\n}\n",
     )
@@ -273,19 +320,19 @@ def test_formatting_only_difference_is_named_as_the_formatter():
 
 
 def test_a_real_code_difference_between_panes_is_reported():
-    app = _three_col(
+    app = _compare(
         "export function slugify(text: string) {\n  return text.split(/\\s+/);\n}\n",
         "export function slugify(text: string) {\n  return text.split(/[\\s\\x1c]+/);\n}\n",
     )
     captions = _captions(app)
-    assert "line(s) differ" in captions
+    assert "1 line differs" in captions
     assert "what the model emitted" in captions
 
 
 def test_the_retry_count_is_still_reported_without_a_column():
     """The retry loop lost its pane, not its visibility - it is the project's
     core diagnostic and must not quietly disappear from this tab."""
-    app = _three_col(
+    app = _compare(
         "export function f() { return 1; }",
         "export function f() {\n  return 1;\n}\n",
         attempts=3,
@@ -325,43 +372,66 @@ def test_trace_names_the_last_transition():
     assert trace_html([]) == '<span class="cs-dim">-</span>'
 
 
-def test_a_module_row_is_coloured_by_its_verdict_not_its_status():
-    from ui.theme import CYAN, LAVENDER, module_row
+@pytest.mark.parametrize("unit, tone, word", [
+    (_unit(), "ok", "Verified"),
+    (_unit(divergences=[{"function": "f"}], status="failed"), "bad", "Drift"),
+    (_unit(unverified=[{"name": "g", "reason": "class"}]), "warn", "Partial"),
+    (_unit(verified_functions=[], unverified=[{"name": "g", "reason": "class"}]),
+     "warn", "Not verified"),
+    (_unit(verified_functions=[]), "none", "Nothing to run"),
+    (_unit(status="translated"), "none", "Checking"),
+    (_unit(status="pending", verified_functions=[]), "none", "Waiting"),
+    # Matched on every input it was given, but it does not compile.
+    (_unit(type_errors=[{"code": "TS1"}]), "warn", "Verified"),
+])
+def test_only_a_module_that_earned_it_is_green(unit, tone, word):
+    from ui.theme import module_state
 
-    def row(slug):
-        return module_row(
-            module="m", icon="x", verdict_label=slug, verdict_slug=slug, attempts=1,
-            type_errors=[], divergences=[], notes=[], is_current=False,
-        )
+    state = module_state(unit)
+    assert (state.tone, state.word) == (tone, word)
 
-    assert CYAN in row("verified")
-    assert LAVENDER in row("drift")
+
+def test_the_strip_marks_type_errors_apart_from_the_verdict():
+    from ui.theme import ModuleState, strip_css
+
+    clean = strip_css([ModuleState("ok", "Verified", False)])
+    broken = strip_css([ModuleState("bad", "Drift", True)])
+
+    assert "var(--ok)" in clean and "::before" not in clean
+    assert "var(--bad)" in broken and "var(--warn)" not in broken
+    assert "::before" in broken and "does not type-check" in broken
 
 
 def test_module_names_and_notes_are_escaped_not_injected():
     """Rows are raw HTML, and a module name reaches them from the filesystem."""
-    from ui.theme import module_row
+    from ui.theme import ModuleState, brand_html, module_row, module_title
 
-    html = module_row(
-        module="<img src=x>", icon="o", verdict_label="v", verdict_slug="verified",
-        attempts=0, type_errors=[], divergences=[], notes=["<script>"], is_current=False,
+    state = ModuleState("ok", "Verified", False)
+    row = module_row(
+        module="<img src=x>", state=state, attempts=0, checked=0, type_errors=[],
+        divergences=[], notes=["<script>"], is_current=False,
     )
-    assert "&lt;img src=x&gt;" in html and "<img" not in html
-    assert "&lt;script&gt;" in html and "<script>" not in html
+    assert "&lt;img src=x&gt;" in row and "<img" not in row
+    assert "&lt;script&gt;" in row and "<script>" not in row
+    assert "<i>" not in module_title("<i>", state, "<i>") + brand_html("<i>")
 
 
-def test_rows_render_for_every_module_in_order():
+def test_a_module_name_is_not_read_as_markdown():
+    """Widget labels are Markdown, where `pkg.__init__` would lose its underscores."""
+    from ui.theme import md_escape
+
+    assert md_escape("pkg.__init__") == r"pkg\.\_\_init\_\_"
+
+
+def test_every_module_is_in_the_strip_and_the_table_in_order():
     app = _render_with({
-        "models": {"module": "models", "status": "idiomatic", "attempts": 1,
-                   "divergences": [], "type_errors": [], "verified_functions": ["f"],
-                   "unverified": []},
-        "utils": {"module": "utils", "status": "pending", "attempts": 0,
-                  "divergences": [], "type_errors": [], "verified_functions": [],
-                  "unverified": []},
+        "models": _unit(module="models"),
+        "utils": _unit(module="utils", status="pending", attempts=0),
     })
-    page = "".join(b.value for b in app.markdown)
-    assert "cs-row" in page
-    assert "models" in page and "utils" in page
+    assert app.radio(key="strip").options == ["models", "utils"]
+    app.radio(key="view").set_value("All modules").run()
+    page = _page(app)
+    assert page.index('class="cs-mod">models') < page.index('class="cs-mod">utils')
 
 
 def test_a_cycle_is_surfaced_on_the_page():
@@ -383,46 +453,6 @@ def test_the_logo_the_page_uses_actually_exists():
 
     assert LOGO.exists(), f"dashboard logo missing at {LOGO}"
     assert LOGO.stat().st_size > 0
-
-
-def test_the_page_header_is_centred_and_carries_the_mark():
-    """The mark is inlined as a data URI rather than served through st.image,
-    so it can be centred inside our own block instead of Streamlit's."""
-    from ui.theme import CSS, logo_img
-
-    assert "text-align: center" in CSS
-    assert 'class="cs-mark"' in logo_img()
-    assert logo_img().startswith('<img class="cs-mark"')
-    assert "data:image/png;base64," in logo_img()
-
-
-def test_streamlit_chrome_uses_the_same_palette_as_the_code_panes():
-    """The page background, sidebar, body text and accent are all set from
-    ui.codetheme. A TOML file cannot import the module, so nothing but this
-    test stops the two halves of the palette drifting apart — and a drift
-    would show as the chrome and the code panes being subtly different
-    shades of almost the same colour, which is worse than an obvious mismatch."""
-    import tomllib
-    from pathlib import Path
-
-    from ui import codetheme
-
-    config = Path(__file__).resolve().parents[2] / ".streamlit" / "config.toml"
-    assert config.exists(), "the dashboard theme config is missing"
-    cfg = tomllib.loads(config.read_text(encoding="utf-8"))["theme"]
-
-    assert cfg["primaryColor"].upper() == codetheme.LAVENDER.upper()
-    assert cfg["backgroundColor"].upper() == codetheme.BG.upper()
-    assert cfg["secondaryBackgroundColor"].upper() == codetheme.BG_ELEVATED.upper()
-    assert cfg["textColor"].upper() == codetheme.FG.upper()
-
-
-def test_the_page_background_matches_the_code_pane_background():
-    """The panes sit directly on the page, so a mismatch here reads as a seam."""
-    from ui import codetheme
-    from ui.diffview import CODE_BG
-
-    assert CODE_BG == codetheme.BG
 
 
 # ------------------------------------------------------ syntax highlighting
@@ -469,9 +499,152 @@ def test_highlighted_code_is_still_escaped():
     assert "<img" not in rendered
 
 
-def test_the_code_theme_is_one_switch():
-    from ui.diffview import CODE_STYLE, STYLE
+def test_each_mode_gets_its_own_syntax_colours():
+    from ui.diffview import code_css
+    from ui.palette import palette
 
-    assert CODE_STYLE.name == "tokyo-night"
-    assert ".cs-diff .k" in STYLE          # Pygments rules, scoped to the panes
-    assert "#1a1b26" in STYLE              # and the theme's own background
+    for mode in ("light", "dark"):
+        css = code_css(mode)
+        assert ".cs-diff .k " in css          # Pygments rules, scoped to the panes
+        assert palette(mode)["syn-keyword"].lower() in css.lower()
+
+
+def test_a_blank_line_cannot_end_the_stylesheet_early():
+    """Markdown closes an HTML block at a blank line, and the rest of the CSS
+    would then be printed on the page."""
+    from ui.diffview import code_css
+    from ui.theme import page_css, style_tag
+
+    assert "\n\n" not in style_tag(page_css("dark") + code_css("dark"))
+
+
+# ------------------------------------------------------------------ mismatches
+
+def test_a_mismatch_shows_what_each_side_did():
+    from ui.theme import mismatch_table
+
+    table = mismatch_table([
+        {"function": "slugify", "args": ["W"], "detail": "source='w' target=''"},
+        {"function": "code", "args": [], "detail": "source ok=False, target ok=True "
+                                                   "(source_error=ValueError, target_error=None)"},
+    ], "Python", "TypeScript")
+
+    assert "2 calls gave different results" in table
+    assert "slugify(&#x27;W&#x27;)" in table and "&#x27;w&#x27;" in table
+    assert "raised ValueError" in table and "returned a value" in table
+
+
+def test_a_mismatch_that_cannot_be_split_is_shown_whole():
+    """A returned string may itself contain ` target=`, and a wrong split would
+    misreport what the code returned."""
+    from ui.theme import mismatch_table
+
+    detail = "source='a target=b' target='c'"
+    table = mismatch_table([{"function": "f", "args": [], "detail": detail}], "A", "B")
+    assert 'colspan="2"' in table and "a target=b" in table
+
+
+PY = """class A:
+    def total(self):
+        return total(1)
+
+class B:
+    def total(self):
+        return 2
+
+def total(x):
+    return x
+"""
+
+
+TS = """export class A {
+  constructor(private n: number) {}
+  total(): number {
+    return total(1);
+  }
+}
+export class B {
+  total(): number { return 2; }
+}
+export async function total(x: number) {
+  return x;
+}
+export const toSlug = (s: string) => s;
+"""
+
+
+@pytest.mark.parametrize("code, name, line", [
+    (PY, "total", 9), (PY, "A.total", 2), (PY, "B.total", 6),
+    (TS, "total", 10), (TS, "A.total", 3), (TS, "B.total", 8),
+    (TS, "A.__init__", 2), (TS, "toSlug", 13),
+])
+def test_a_differing_function_is_found_where_it_is_defined(code, name, line):
+    assert definition_lines(code, [name]) == {line}
+
+
+def test_a_function_that_is_not_in_the_code_marks_nothing():
+    assert definition_lines(PY, ["missing", "Nope.total", "", "a(b"]) == set()
+    assert definition_lines("", ["total"]) == set()
+
+
+# ------------------------------------------------------------------- selection
+
+class _LiveRun:
+    """A run that reports each module in turn and then ends, so the page's
+    refresh loop ends with it."""
+    finished, error = False, None
+
+    def __init__(self, *modules):
+        self.left = list(modules)
+
+    @property
+    def running(self):
+        return bool(self.left)
+
+    def drain(self):
+        if not self.left:
+            self.finished = True
+            return []
+        return [_live_snapshot(self.left.pop(0))]
+
+
+def _live_snapshot(current):
+    return {
+        "translation_order": ["a", "b", "c"], "current": current,
+        "files": {name: _unit(module=name, status="pending") for name in "abc"},
+    }
+
+
+def _shown(app) -> str:
+    import re
+
+    return re.findall(r'class="cs-name">([^<]*)<', _page(app))[-1]
+
+
+@pytest.mark.parametrize("picked, shown", [(None, "b"), ("c", "c")])
+def test_the_selection_follows_the_run_until_someone_picks(picked, shown):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file("ui/app.py", default_timeout=30)
+    app.session_state["snapshot"] = _live_snapshot("a")
+    app.run()
+    if picked:
+        app.radio(key="strip").set_value(picked).run()
+    app.session_state["handle"] = _LiveRun("a", "b")
+    app.run()
+
+    assert not app.exception, app.exception
+    assert _shown(app) == shown
+
+
+def test_a_selection_from_the_last_run_falls_back_to_the_first_module():
+    app = _render_with({"a": _unit(module="a"), "b": _unit(module="b")})
+    app.radio(key="strip").set_value("b").run()
+    app.session_state["snapshot"] = {
+        "translation_order": ["x", "y"],
+        "files": {"x": _unit(module="x"), "y": _unit(module="y")},
+    }
+    app.run()
+
+    assert not app.exception, app.exception
+    assert _shown(app) == "x" and not app.session_state["picked"]

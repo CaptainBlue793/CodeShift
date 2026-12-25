@@ -12,7 +12,7 @@ v1 targets Python → TypeScript; the architecture is language-agnostic behind
 pluggable adapters.
 
 <sub>
-Python 3.12 · LangGraph · Ollama · tree-sitter · networkx · Hypothesis · Streamlit · 260 tests passing
+Python 3.12 · LangGraph · Ollama · tree-sitter · networkx · Hypothesis · Streamlit · 293 tests passing
 </sub>
 
 </div>
@@ -156,11 +156,19 @@ Translated code is written to `data/output/`, and the migration report to
 "$PY" -m streamlit run ui/app.py
 ```
 
-Launches runs from the browser and streams them live: each module's verification
-verdict, the translate↔verify loop's attempt-by-attempt error counts (`1 → 0 → 1`,
-labelled improving/stuck/regressed), the report, and source-vs-translated code
-side by side. The graph runs on a worker thread and publishes a state snapshot
-after every node, so the page stays responsive through a 20-minute run.
+Launches runs from the browser and streams them live. A strip across the top has one
+block per module in translation order, coloured by its verdict, with a corner mark on
+any that fail to type-check. Click a block to compare that module's source with its
+translation and see the calls that gave different results. Other tabs hold every
+module's attempt-by-attempt error counts (`1 → 0 → 1`, labelled
+improving/stuck/regressed) and the report. The graph runs on a worker thread and
+publishes a state snapshot after every node, so the page stays responsive through a
+20-minute run.
+
+The System / Light / Dark switch is remembered between sessions. The colours are Tokyo
+Night and its Day variant, all defined in `ui/palette.py`. The dashboard only accepts
+connections from the computer it runs on (`address` in `.streamlit/config.toml`),
+because it has no login and starts runs that execute translated code.
 
 ## Layout
 
@@ -175,7 +183,7 @@ codeshift/
   adapters/                       # per-language plug-ins (python/, typescript/)
   depgraph/                       # dependency graph, cycle handling, order
   equivalence/  report/  utils/
-ui/                               # Streamlit dashboard (app.py, runner.py)
+ui/                               # Streamlit dashboard (app.py, palette.py, theme.py, runner.py)
 tools/                            # dev scripts (make_logo.py)
 images/                           # logo (PNG + SVG)
 tests/fixtures/                   # sample_app, class_app, cyclic_app, ledger_app
@@ -184,7 +192,7 @@ tests/fixtures/                   # sample_app, class_app, cyclic_app, ledger_ap
 ## Tests
 
 ```bash
-"$PY" -m pytest tests -q        # 246 tests
+"$PY" -m pytest tests -q        # 293 tests
 "$PY" -m mypy codeshift
 "$PY" -m pyright
 ```

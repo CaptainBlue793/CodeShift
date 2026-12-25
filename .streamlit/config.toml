@@ -1,14 +1,9 @@
-# Dashboard theme.
+# Dashboard theme: what Streamlit shows before the app's first run.
 #
-# Every value here is a Tokyo Night colour from `ui/codetheme.py`, so the page
-# chrome, the hand-drawn accents and the syntax highlighting are one palette
-# rather than three that happen to sit together. A TOML file cannot import the
-# module, so `tests/unit/test_ui.py` asserts the two never drift apart.
-#
-#   primaryColor          -> codetheme.LAVENDER    Run button, radio dot, active tab
-#   backgroundColor       -> codetheme.BG          page, and the code panes
-#   secondaryBackgroundColor -> codetheme.BG_ELEVATED   sidebar, raised surfaces
-#   textColor             -> codetheme.FG          body text (a pale lavender)
+# Not the source of truth. These are `ui.palette.streamlit_theme("dark")`, and
+# `ui/themeswitch.py` changes them while the app runs to follow the System /
+# Light / Dark switch. Change colours in `ui/palette.py`;
+# `tests/unit/test_palette.py` fails if this block drifts from it.
 [theme]
 base = "dark"
 primaryColor = "#BB9AF7"
@@ -18,3 +13,9 @@ textColor = "#C0CAF5"
 
 [server]
 headless = true
+# Serves ui/static/ at /app/static/, for the bundled Inter and Fira Code fonts.
+enableStaticServing = true
+# Only this computer can open the dashboard. It has no login and it starts runs
+# that execute translated code, so it must not be reachable from the network.
+# Without this line Streamlit listens on every interface.
+address = "localhost"

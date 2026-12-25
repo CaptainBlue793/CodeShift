@@ -342,12 +342,13 @@ def _render_provenance(unit: dict, rows: list, emitted: str, on_disk: str) -> No
 
     # The retry loop's effect is the project's core diagnostic, so it is always stated.
     attempts, first = unit.get("attempts", 0), unit.get("first_code")
+    judged = unit.get("status") in theme.JUDGED
     if attempts > 1 and first:
         retried = changed_rows(align(first, on_disk))
-        note += (f" Shipped after {attempts} attempts; "
+        note += (f" {'Shipped after' if judged else 'So far'} {attempts} attempts; "
                  f"{theme.plural(retried, 'line differs', 'lines differ')} from the model's "
                  "first attempt.")
-    elif attempts == 1 and unit.get("status") in theme.JUDGED:
+    elif attempts == 1 and judged:
         note += " The first attempt shipped, with no retries."
     st.caption(note)
 

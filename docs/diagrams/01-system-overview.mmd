@@ -1,0 +1,27 @@
+%%{init: {"flowchart": {"nodeSpacing": 28, "rankSpacing": 38, "padding": 10}}}%%
+flowchart TB
+    subgraph PLAN["Plan · codeshift/depgraph/"]
+        direction LR
+        SRC(["{icon:logos:python}<b>Your Python code</b>"]) --> MAP["{icon:tabler:sitemap}<b>Map</b><br/>mapper.py<br/>imports → order"] --> NEXT{"{icon:tabler:route}<b>Next module</b><br/>graph.py"}
+    end
+    subgraph LOOP["One module at a time · codeshift/agents/"]
+        direction LR
+        TR["{icon:logos:ollama}<b>Translate</b><br/>qwen3:14b<br/>translator.py"] --> TY["{icon:logos:typescript-icon}<b>Type-check</b><br/>mypy · tsc<br/>type_inference.py"] --> EQ["{icon:tabler:git-compare}<b>Run both, compare</b><br/>test_equivalence.py"] --> ID["{icon:logos:prettier}<b>Keep the best</b><br/>idiom.py"]
+    end
+    subgraph OUT["Output · data/output/"]
+        direction LR
+        CODE[("{icon:tabler:file-code}<b>TypeScript files</b>")] ~~~ REP[("{icon:tabler:report}<b>REPORT.md</b><br/>reviewer.py")] ~~~ DASH["{icon:logos:streamlit}<b>Dashboard</b><br/>ui/app.py"]
+    end
+    PLAN ==>|"each module, after the modules it imports"| LOOP
+    LOOP ==>|"best attempt and its verdict"| OUT
+
+%%include classes.mmd
+    class SRC input
+    class MAP,TY,EQ,ID process
+    class NEXT decision
+    class TR model
+    class CODE,REP storage
+    class DASH ui
+    style PLAN fill:#3B82F614,stroke:#3B82F6,stroke-dasharray:4 3
+    style LOOP fill:#22C55E14,stroke:#22C55E,stroke-dasharray:4 3
+    style OUT fill:#F9731614,stroke:#F97316,stroke-dasharray:4 3

@@ -1,0 +1,16 @@
+%%{init: {"flowchart": {"nodeSpacing": 26, "rankSpacing": 44, "padding": 10}}}%%
+flowchart LR
+    GEN["{icon:tabler:test-pipe}<b>Make inputs</b><br/>Hypothesis<br/>up to 25 per function"] --> PY["{icon:logos:python}<b>Run the original</b><br/>Python"]
+    GEN --> TS["{icon:logos:typescript-icon}<b>Run the translation</b><br/>tsx"]
+    PY --> CMP{"{icon:tabler:git-compare}<b>Compare</b><br/>return value<br/>error type<br/>object state"}
+    TS --> CMP
+    CMP -->|all match| OK["{icon:tabler:shield-check}<b>Verified</b>"]
+    CMP -->|any differ| BAD["{icon:tabler:arrows-split}<b>Drift</b>"]
+    GEN -.->|"can't be run"| SKIP["{icon:tabler:eye-off}<b>Not checked</b><br/>named in report"]
+
+%%include classes.mmd
+    class GEN,PY,TS process
+    class CMP decision
+    class OK process
+    class BAD ui
+    class SKIP stop

@@ -130,3 +130,7 @@ known gaps.
   aren't.
 
 The [full list](docs/how-it-works.md#limitations) is in the docs.
+
+## Licence
+
+CodeShift is free to use, change and share under the [MIT licence](LICENSE).

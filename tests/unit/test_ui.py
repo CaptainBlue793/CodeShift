@@ -277,6 +277,15 @@ def _captions(app):
     return " ".join(c.value for c in app.caption)
 
 
+def test_a_module_still_being_checked_is_not_called_shipped():
+    unit = _unit(attempts=2, first_code="a", translated_code="b", pre_format_code="b",
+                 source_code="a")
+    assert "Shipped after 2 attempts" in _captions(_render_with({"m": unit}))
+    captions = _captions(_render_with({"m": {**unit, "status": "translated"}}))
+    assert "Shipped" not in captions
+    assert "So far 2 attempts" in captions
+
+
 def test_compare_opens_on_source_beside_the_file_on_disk():
     page = _page(_compare("const a=1;", "const a = 1;"))
 
